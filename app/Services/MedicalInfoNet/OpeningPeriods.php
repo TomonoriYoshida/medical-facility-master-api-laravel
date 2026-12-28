@@ -15,7 +15,8 @@ namespace App\Services\MedicalInfoNet;
  * - The days off are applied conservatively: a day off every week, or
  *   holidays off, removes that day's ranges even if hours are listed for
  *   it; a day off in given weeks (第2水曜) leaves those weeks out of the
- *   day's ranges. Free-text days off (年末年始) are not read.
+ *   day's ranges. Of the free-text days off, those around the new year are
+ *   read (YearEndDaysOff), and leave those dates out of every range.
  */
 final class OpeningPeriods
 {
@@ -31,10 +32,12 @@ final class OpeningPeriods
 
     private const int MINUTES_PER_DAY = 1440;
 
+    public function __construct(private readonly YearEndDaysOff $yearEndDaysOff) {}
+
     /**
      * @param  list<array{departments: list<string>, slots: list<array{number: int, days: list<array{day: string, opens: ?string, closes: ?string, reception_opens: ?string, reception_closes: ?string}>}>}>  $schedules
      * @param  array{weekly: list<string>, monthly: list<array{week: int, day: string}>, holidays: ?bool, other: ?string}|null  $closures
-     * @return list<array{day: int, opens: string, closes: string, weeks: int}>
+     * @return list<array{day: int, opens: string, closes: string, weeks: int, year_end_days_off: int}>
      */
     public function fromSchedules(array $schedules, ?array $closures): array
     {
@@ -81,6 +84,8 @@ final class OpeningPeriods
             $weeks[$number] = ($weeks[$number] ?? self::ALL_WEEKS) & ~(1 << ($closure['week'] - 1));
         }
 
+        $yearEndDaysOff = $this->yearEndDaysOff->fromText($closures['other'] ?? null);
+
         ksort($ranges);
         $periods = [];
 
@@ -91,6 +96,7 @@ final class OpeningPeriods
                     'opens' => $this->time($opens),
                     'closes' => $this->time($closes),
                     'weeks' => $weeks[$number] ?? self::ALL_WEEKS,
+                    'year_end_days_off' => $yearEndDaysOff,
                 ];
             }
         }

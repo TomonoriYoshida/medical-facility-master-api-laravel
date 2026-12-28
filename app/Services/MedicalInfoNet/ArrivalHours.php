@@ -11,7 +11,8 @@ use Illuminate\Support\Collection;
  * `wait`), the opening hours that count: the range open when they arrive,
  * or else the first one starting within $waitMinutes after it. The same
  * rules as the list's filter: medical_facility_opening_periods on the day's
- * number (a public holiday's own) and in its week of the month. A range
+ * number (a public holiday's own), in its week of the month and not on a
+ * date off around the new year. A range
  * running to midnight joins one starting at 00:00 the next day, so
  * 18:00-02:00 is one range. Each arrival's day and the next are read: a
  * wait of up to an hour, or a range past midnight, reaches into the next
@@ -86,7 +87,7 @@ final class ArrivalHours
 
         foreach ($days as ['start' => $start, 'moment' => $moment]) {
             foreach ($periods as $period) {
-                if ($period->day === $moment->day && ($period->weeks & $moment->weekBit) !== 0) {
+                if ($period->day === $moment->day && ($period->weeks & $moment->weekBit) !== 0 && ($period->year_end_days_off & $moment->yearEndBit) === 0) {
                     $ranges[] = [$this->timeOn($start, $period->opens), $this->timeOn($start, $period->closes)];
                 }
             }

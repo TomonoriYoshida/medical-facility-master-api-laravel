@@ -193,8 +193,8 @@ class MedicalFacilityController extends Controller
 
     /**
      * Facilities open at the given time in Japan: one of their opening periods covers it, on that
-     * weekday or, on a public holiday, on the holiday ranges, and in that
-     * week of the month.
+     * weekday or, on a public holiday, on the holiday ranges, in that week
+     * of the month, and the date is not one off around the new year.
      *
      * Fetching a page checks the facilities in order and stops once the
      * page is full (NO_SEMIJOIN). Left to itself, MySQL first collects
@@ -229,7 +229,8 @@ class MedicalFacilityController extends Controller
             ->where('day', $moment->day)
             ->where('opens', '<=', $moment->time)
             ->where('closes', '>', $moment->time)
-            ->whereRaw('weeks & ? <> 0', [$moment->weekBit]));
+            ->whereRaw('weeks & ? <> 0', [$moment->weekBit])
+            ->whereRaw('year_end_days_off & ? = 0', [$moment->yearEndBit]));
     }
 
     /**
@@ -266,6 +267,7 @@ class MedicalFacilityController extends Controller
         $onDay = fn (OpeningMoment $moment, int $offset) => fn ($periods) => $periods
             ->where('day', $moment->day)
             ->whereRaw('weeks & ? <> 0', [$moment->weekBit])
+            ->whereRaw('year_end_days_off & ? = 0', [$moment->yearEndBit])
             ->whereRaw("TIME_TO_SEC(opens) + {$offset} <= {$arrival} + ?", [...$arrivalBindings, $wait * 60])
             ->whereRaw("TIME_TO_SEC(closes) + {$offset} > {$arrival}", $arrivalBindings);
 

@@ -916,6 +916,39 @@ class IndexMedicalFacilityControllerTest extends TestCase
         $this->assertSame([], $this->getJson('/api/v1/medical-facilities?open_at=2026-10-14T10:00')->json('data'));
     }
 
+    public function test_open_at_leaves_out_the_days_off_around_the_new_year(): void
+    {
+        // Thursdays: closed on 2026-12-31 (bit 6), open on 2027-01-07.
+        $closed = $this->openOn(4, '09:00:00', '12:00:00');
+        MedicalFacilityOpeningPeriod::query()->where('medical_facility_id', $closed->id)->update(['year_end_days_off' => 1 << 6]);
+        $open = $this->openOn(4, '09:00:00', '12:00:00');
+
+        $this->assertSame([$open->id], $this->getJson('/api/v1/medical-facilities?open_at=2026-12-31T10:00')->json('data.*.id'));
+        $this->assertSame([$closed->id, $open->id], $this->getJson('/api/v1/medical-facilities?open_at=2027-01-07T10:00')->json('data.*.id'));
+    }
+
+    public function test_travel_and_wait_leave_out_the_days_off_around_the_new_year(): void
+    {
+        // Wednesday 2026-12-30 23:30 with an hour's wait reaches Thursday 12-31 (bit 6), which is off for one.
+        $closed = $this->openNear(100, [[4, '00:00:00', '12:00:00']]);
+        MedicalFacilityOpeningPeriod::query()->where('medical_facility_id', $closed->id)->update(['year_end_days_off' => 1 << 6]);
+        $open = $this->openNear(100, [[4, '00:00:00', '12:00:00']]);
+
+        $this->assertSame([$open->id], $this->nearbyOpen('2026-12-30T23:30', ['travel' => 'walk', 'wait' => 60])->json('data.*.id'));
+        $this->assertSame([$open->id], $this->nearbyOpen('2026-12-31T10:00', ['travel' => 'walk'])->json('data.*.id'));
+    }
+
+    public function test_open_until_stops_at_midnight_when_the_next_day_is_off(): void
+    {
+        // Wednesday 2026-12-30 18:00 to 02:00, but 12-31 (bit 6) is off.
+        $facility = $this->openOn(3, '18:00:00', '24:00:00');
+        MedicalFacilityOpeningPeriod::factory()->create(['medical_facility_id' => $facility->id, 'day' => 4, 'opens' => '00:00:00', 'closes' => '02:00:00']);
+        MedicalFacilityOpeningPeriod::query()->update(['year_end_days_off' => 1 << 6]);
+
+        $this->getJson('/api/v1/medical-facilities?open_at=2026-12-30T20:00')
+            ->assertJsonPath('data.0.open_until', '2026-12-31T00:00:00+09:00');
+    }
+
     public function test_open_at_returns_when_each_facility_closes(): void
     {
         $morning = $this->openOn(1, '09:00:00', '12:00:00');

@@ -25,7 +25,8 @@ use stdClass;
  *
  * The inputs change only when facilities are imported (updated_at moves on
  * a new facility, a change or a closure) or the 医療情報ネット is
- * re-imported, so an unchanged fingerprint of those skips the run. The
+ * re-imported, so an unchanged fingerprint of those (and of the rules the
+ * ranges are made by, RULES_VERSION) skips the run. The
  * fingerprint is the one taken before the run: a run that moves updated_at
  * itself (a new website or name reading) is followed by one more the next
  * morning, rather than a facility changed during the run being missed.
@@ -35,6 +36,9 @@ use stdClass;
 final class OpeningHoursAssigner
 {
     public const string FINGERPRINT_CACHE_KEY = 'opening-hours:fingerprint';
+
+    /** Raise it when OpeningPeriods changes, so that the next run rebuilds the ranges. */
+    private const int RULES_VERSION = 2;
 
     private const int CHUNK_SIZE = 1000;
 
@@ -186,6 +190,7 @@ final class OpeningHoursAssigner
     private function fingerprint(): string
     {
         return implode('|', [
+            self::RULES_VERSION,
             MedicalFacility::query()->count(),
             (string) MedicalFacility::query()->max('updated_at'),
             MedicalInfoNetLocation::query()->count(),
