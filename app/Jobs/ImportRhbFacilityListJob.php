@@ -13,6 +13,7 @@ use App\Services\Rhb\Import\InsuredFacilityDatasetRowSource;
 use App\Services\Rhb\RhbScope;
 use App\Services\Rhb\Sync\FacilityClosureReconciler;
 use App\Services\Rhb\Sync\FacilityUpserter;
+use App\Services\Rhb\Sync\MassClosureException;
 use Illuminate\Bus\Batchable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -38,6 +39,9 @@ use Throwable;
  * imported_at set (nothing new was published since the last clean import),
  * unless $force is given -- e.g. after changing a parser/normalizer, when
  * unchanged source data must still be re-imported.
+ *
+ * $allowMassClosure lets reconciliation close an implausible share of a
+ * prefecture's facilities, after a human has checked the source file.
  */
 class ImportRhbFacilityListJob implements ShouldQueue
 {
@@ -57,6 +61,7 @@ class ImportRhbFacilityListJob implements ShouldQueue
         public readonly RhbBureau $bureau,
         public readonly RhbCategory $category,
         public readonly bool $force = false,
+        public readonly bool $allowMassClosure = false,
     ) {}
 
     public function handle(
@@ -152,14 +157,31 @@ class ImportRhbFacilityListJob implements ShouldQueue
             }
         }
 
+        $withheldClosures = 0;
+
         foreach ($reconcileTargets as $key => $target) {
-            $reconciler->reconcile(
-                $target['institutionType'],
-                $target['prefectureCode'],
-                $target['download'],
-                excludedFacilityCodes: $failedFacilityCodes[$key] ?? [],
-                origin: $target['origin'],
-            );
+            try {
+                $reconciler->reconcile(
+                    $target['institutionType'],
+                    $target['prefectureCode'],
+                    $target['download'],
+                    excludedFacilityCodes: $failedFacilityCodes[$key] ?? [],
+                    origin: $target['origin'],
+                    allowMassClosure: $this->allowMassClosure,
+                );
+            } catch (MassClosureException $e) {
+                $withheldClosures++;
+
+                Log::error('rhb:import: too many facilities missing, none closed', [
+                    'bureau' => $this->bureau->name,
+                    'category' => $this->category->name,
+                    'institution_type' => $e->institutionType->name,
+                    'prefecture_code' => $e->prefectureCode,
+                    'missing' => $e->missingCount,
+                    'open' => $e->openCount,
+                    'rhb_dataset_download_id' => $target['download']->id,
+                ]);
+            }
         }
 
         Log::info('rhb:import: dataset finished', [
@@ -169,21 +191,22 @@ class ImportRhbFacilityListJob implements ShouldQueue
         ]);
 
         // Only a clean run counts as imported: leaving imported_at unset
-        // when rows were skipped makes the next daily run retry them.
-        if ($counts['skipped'] === 0) {
+        // when rows were skipped or closures withheld makes the next daily
+        // run retry them, and rhb:status report the dataset until then.
+        if ($counts['skipped'] === 0 && $withheldClosures === 0) {
             RhbDatasetDownload::query()
                 ->whereKey($downloads->modelKeys())
                 ->update(['imported_at' => now()]);
         }
 
-        // Every other row is already imported and reconciled by now, so
-        // this only surfaces the skipped rows as a failed job (visible in
+        // Everything else is already imported and reconciled by now, so this
+        // only surfaces those problems as a failed job (visible in
         // failed_jobs and the batch's failure count) instead of a log line
         // nobody reads. fail() rather than throwing: a retry would just
         // re-run the whole dataset and hit the same deterministic failures.
-        if ($counts['skipped'] > 0) {
+        if ($counts['skipped'] > 0 || $withheldClosures > 0) {
             $this->fail(new RuntimeException(
-                "rhb:import: {$counts['skipped']} row(s) failed to upsert for {$this->bureau->name}/{$this->category->name}; see the error log for details.",
+                "rhb:import: {$counts['skipped']} row(s) failed to upsert and closures were withheld for {$withheldClosures} prefecture list(s) for {$this->bureau->name}/{$this->category->name}; see the error log for details.",
             ));
         }
     }

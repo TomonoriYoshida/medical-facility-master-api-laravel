@@ -368,6 +368,43 @@ class ImportRhbFacilityListJobTest extends TestCase
         $job->assertNotFailed();
     }
 
+    public function test_a_truncated_file_closes_nothing_and_leaves_the_dataset_unimported(): void
+    {
+        $rows = array_map(
+            fn (int $i): array => $this->hospitalRow((string) $i, sprintf('0111%03d', $i), "病院{$i}"),
+            range(1, 20),
+        );
+        $this->seedDownload(RhbCategory::Medical, $rows, filename: 'hospital.xlsx', publishedOn: '2026-05-01');
+        ImportRhbFacilityListJob::dispatch(RhbBureau::Hokkaido, RhbCategory::Medical);
+
+        // The clinic list of the same run is complete: its closure still applies.
+        $closedClinic = MedicalFacility::factory()->create([
+            'institution_type' => InstitutionType::Clinic,
+            'prefecture_code' => '01',
+            'status' => MedicalFacilityStatus::Active,
+        ]);
+        $this->seedDownload(RhbCategory::Medical, [$this->clinicRow('1', '0112000', 'クリニックA')], filename: 'clinic.xlsx');
+        $truncated = $this->seedDownload(RhbCategory::Medical, [
+            ...array_slice($rows, 0, 4),
+            $this->hospitalRow('21', '0111021', '新しい病院'),
+        ], filename: 'hospital.xlsx');
+
+        $job = (new ImportRhbFacilityListJob(RhbBureau::Hokkaido, RhbCategory::Medical))->withFakeQueueInteractions();
+        app()->call([$job, 'handle']);
+
+        $job->assertFailed();
+        $this->assertNull($truncated->fresh()->imported_at);
+        $this->assertSame(21, MedicalFacility::where('institution_type', InstitutionType::Hospital)->where('status', MedicalFacilityStatus::Active)->count());
+        $this->assertSame(MedicalFacilityStatus::Closed, $closedClinic->fresh()->status);
+
+        // Once the file has been confirmed to be right, the closures are recorded as real ones.
+        ImportRhbFacilityListJob::dispatch(RhbBureau::Hokkaido, RhbCategory::Medical, allowMassClosure: true);
+
+        $this->assertNotNull($truncated->fresh()->imported_at);
+        $this->assertSame(16, MedicalFacility::where('institution_type', InstitutionType::Hospital)->where('status', MedicalFacilityStatus::Closed)->count());
+        $this->assertSame(17, MedicalFacilityEvent::where('event_type', MedicalFacilityEventType::Removed)->where('origin', MedicalFacilityEventOrigin::Detected)->count());
+    }
+
     public function test_an_existing_facility_whose_row_fails_to_upsert_is_not_closed(): void
     {
         $this->seedDownload(RhbCategory::Medical, [

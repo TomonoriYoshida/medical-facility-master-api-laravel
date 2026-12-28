@@ -26,7 +26,8 @@ use Illuminate\Support\Facades\Bus;
 #[Signature('rhb:import
     {--bureau=* : 対象の局キーを絞り込む（config/rhb.phpのキー、指定なしは対象範囲内の全局、繰り返し指定可）}
     {--wait : バッチが完了するまで待機し、結果を表示する}
-    {--force : 取込済みのダウンロードも再取込する（パーサー・正規化処理の変更後など）}')]
+    {--force : 取込済みのダウンロードも再取込する（パーサー・正規化処理の変更後など）}
+    {--allow-mass-closure : 大量の廃止を確認せずに反映する（元のファイルが正しいと確かめた後だけ。--bureauが必須）}')]
 #[Description('Import the latest downloaded regional health bureau (地方厚生局) datasets into medical_facilities')]
 class ImportRhbDatasets extends Command
 {
@@ -57,11 +58,22 @@ class ImportRhbDatasets extends Command
             $bureaus = Arr::only($bureaus, $requested);
         }
 
+        if ($this->option('allow-mass-closure') && $requested === []) {
+            $this->components->error('--allow-mass-closure には、確認した局を --bureau で指定してください。');
+
+            return Command::FAILURE;
+        }
+
         $jobs = [];
 
         foreach ($bureaus as $meta) {
             foreach ($scope->categories() as $category) {
-                $jobs[] = new ImportRhbFacilityListJob($meta['bureau'], $category, force: (bool) $this->option('force'));
+                $jobs[] = new ImportRhbFacilityListJob(
+                    $meta['bureau'],
+                    $category,
+                    force: (bool) $this->option('force'),
+                    allowMassClosure: (bool) $this->option('allow-mass-closure'),
+                );
             }
         }
 
