@@ -14,6 +14,7 @@ use App\Models\MedicalFacilityEvent;
 use App\Models\RhbDatasetDownload;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\BuildsXlsxFixture;
 use Tests\TestCase;
 
@@ -445,6 +446,116 @@ class ImportRhbFacilityListJobTest extends TestCase
             'facility_code' => '0111002',
             'status' => MedicalFacilityStatus::Closed,
         ]);
+    }
+
+    public function test_a_row_that_cannot_be_read_is_skipped_without_closing_its_facility(): void
+    {
+        $this->seedDownload(RhbCategory::Medical, [
+            $this->hospitalRow('1', '0111000', '病院A'),
+            $this->hospitalRow('2', '0111001', '病院B'),
+            $this->hospitalRow('3', '0111002', '消えた病院'),
+        ], publishedOn: '2026-05-01');
+        ImportRhbFacilityListJob::dispatch(RhbBureau::Hokkaido, RhbCategory::Medical);
+
+        $download = $this->seedDownload(RhbCategory::Medical, [
+            [3 => '住所の誤記'] + $this->hospitalRow('1', '0111000', '病院A'),
+            $this->hospitalRow('2', '0111001', '病院B改'),
+        ]);
+        $job = (new ImportRhbFacilityListJob(RhbBureau::Hokkaido, RhbCategory::Medical))->withFakeQueueInteractions();
+        app()->call([$job, 'handle']);
+
+        $job->assertFailed();
+        $this->assertNull($download->fresh()->imported_at);
+        $this->assertDatabaseHas('medical_facilities', ['facility_code' => '0111000', 'status' => MedicalFacilityStatus::Active]);
+        $this->assertDatabaseHas('medical_facilities', ['facility_code' => '0111001', 'name' => '病院B改']);
+        $this->assertDatabaseHas('medical_facilities', ['facility_code' => '0111002', 'status' => MedicalFacilityStatus::Closed]);
+    }
+
+    /**
+     * @param  array<int, string>  $brokenCells
+     */
+    #[DataProvider('brokenRowsOfAFacilityWhoseTypeChanged')]
+    public function test_a_skipped_row_protects_its_facility_under_the_type_it_had_before(array $brokenCells): void
+    {
+        $this->seedDownload(RhbCategory::Medical, [
+            $this->hospitalRow('1', '0111000', '医院A'),
+            $this->hospitalRow('2', '0111001', '病院B'),
+        ], publishedOn: '2026-05-01');
+        ImportRhbFacilityListJob::dispatch(RhbBureau::Hokkaido, RhbCategory::Medical);
+
+        $this->seedDownload(RhbCategory::Medical, [
+            $brokenCells + $this->clinicRow('1', '0111000', '医院A'),
+            $this->hospitalRow('2', '0111001', '病院B'),
+        ]);
+        ImportRhbFacilityListJob::dispatch(RhbBureau::Hokkaido, RhbCategory::Medical);
+
+        $this->assertSame(MedicalFacilityStatus::Active, MedicalFacility::where('facility_code', '0111000')->sole()->status);
+    }
+
+    /**
+     * @return array<string, array{array<int, string>}>
+     */
+    public static function brokenRowsOfAFacilityWhoseTypeChanged(): array
+    {
+        return [
+            'unreadable address' => [[3 => '住所の誤記']],
+            'unreadable institution type' => [[9 => '']],
+            'name too long to save' => [[2 => str_repeat('あ', 300)]],
+        ];
+    }
+
+    public function test_a_row_without_a_readable_code_withholds_the_closures_of_its_prefecture(): void
+    {
+        $this->seedDownload(RhbCategory::Medical, [
+            $this->hospitalRow('1', '0111000', '病院A'),
+            $this->hospitalRow('2', '0111001', '病院B'),
+        ], publishedOn: '2026-05-01');
+        ImportRhbFacilityListJob::dispatch(RhbBureau::Hokkaido, RhbCategory::Medical);
+
+        $download = $this->seedDownload(RhbCategory::Medical, [
+            $this->hospitalRow('1', '不明', '病院A'),
+            $this->hospitalRow('2', '0111002', '新しい病院'),
+        ]);
+        ImportRhbFacilityListJob::dispatch(RhbBureau::Hokkaido, RhbCategory::Medical);
+
+        $this->assertNull($download->fresh()->imported_at);
+        $this->assertSame(3, MedicalFacility::where('status', MedicalFacilityStatus::Active)->count());
+
+        // The bureau's corrected file settles it.
+        $download->update(['superseded_at' => now()]);
+        $this->seedDownload(RhbCategory::Medical, [
+            $this->hospitalRow('1', '0111000', '病院A'),
+            $this->hospitalRow('2', '0111002', '新しい病院'),
+        ], filename: 'corrected.xlsx');
+        ImportRhbFacilityListJob::dispatch(RhbBureau::Hokkaido, RhbCategory::Medical);
+
+        $this->assertSame('0111001', MedicalFacility::where('status', MedicalFacilityStatus::Closed)->sole()->facility_code);
+    }
+
+    public function test_too_many_unreadable_rows_stop_the_import_before_closing_anything(): void
+    {
+        config(['rhb.max_unreadable_rows' => 2]);
+        $this->seedDownload(RhbCategory::Medical, [
+            $this->hospitalRow('1', '0111000', '病院A'),
+            $this->hospitalRow('2', '0111001', '消えた病院'),
+        ], publishedOn: '2026-05-01');
+        ImportRhbFacilityListJob::dispatch(RhbBureau::Hokkaido, RhbCategory::Medical);
+
+        $download = $this->seedDownload(RhbCategory::Medical, [
+            $this->hospitalRow('1', '0111000', '病院A'),
+            ...array_map(
+                fn (int $i): array => [3 => '住所の誤記'] + $this->hospitalRow((string) $i, "011200{$i}", "病院{$i}"),
+                range(2, 4),
+            ),
+            $this->hospitalRow('5', '0112005', '読まれない病院'),
+        ]);
+        $job = (new ImportRhbFacilityListJob(RhbBureau::Hokkaido, RhbCategory::Medical))->withFakeQueueInteractions();
+        app()->call([$job, 'handle']);
+
+        $job->assertFailed();
+        $this->assertNull($download->fresh()->imported_at);
+        $this->assertDatabaseMissing('medical_facilities', ['facility_code' => '0112005']);
+        $this->assertDatabaseHas('medical_facilities', ['facility_code' => '0111001', 'status' => MedicalFacilityStatus::Active]);
     }
 
     public function test_hospital_and_clinic_files_under_the_same_medical_category_are_both_processed_and_reconciled_separately(): void

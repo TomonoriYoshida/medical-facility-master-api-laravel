@@ -41,7 +41,7 @@ final class FacilityClosureReconciler
 
     /**
      * $excludedFacilityCodes lists facilities that were present in this
-     * download but whose upsert failed: they were seen, so must not be
+     * download but whose row was skipped: they were seen, so must not be
      * closed even though their watermark is stale.
      *
      * $allowMassClosure skips the check, once the source data has been

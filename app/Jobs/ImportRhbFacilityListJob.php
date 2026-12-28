@@ -10,6 +10,7 @@ use App\Models\MedicalFacility;
 use App\Models\RhbDatasetDownload;
 use App\Services\Rhb\Download\BundleExpanderInterface;
 use App\Services\Rhb\Import\InsuredFacilityDatasetRowSource;
+use App\Services\Rhb\Import\UnreadableRecord;
 use App\Services\Rhb\RhbScope;
 use App\Services\Rhb\Sync\FacilityClosureReconciler;
 use App\Services\Rhb\Sync\FacilityUpserter;
@@ -39,6 +40,11 @@ use Throwable;
  * imported_at set (nothing new was published since the last clean import),
  * unless $force is given -- e.g. after changing a parser/normalizer, when
  * unchanged source data must still be re-imported.
+ *
+ * A row that cannot be read or saved is skipped and the rest imported; the
+ * job then fails, so that the next daily run retries it. Too many unreadable
+ * rows (rhb.max_unreadable_rows) mean the file's format changed, and stop
+ * the import before anything is closed.
  *
  * $allowMassClosure lets reconciliation close an implausible share of a
  * prefecture's facilities, after a human has checked the source file.
@@ -113,11 +119,21 @@ class ImportRhbFacilityListJob implements ShouldQueue
         /** @var array<string, array{institutionType: InstitutionType, prefectureCode: string, download: RhbDatasetDownload, origin: MedicalFacilityEventOrigin}> $reconcileTargets */
         $reconcileTargets = [];
 
-        // A row whose upsert failed is still present in the dataset, but
-        // its last_seen_rhb_dataset_download_id was never advanced -- left
+        // A skipped row is still present in the dataset, but its facility's
+        // last_seen_rhb_dataset_download_id was never advanced -- left
         // alone, reconciliation would wrongly close it as "disappeared".
-        /** @var array<string, list<string>> $failedFacilityCodes */
-        $failedFacilityCodes = [];
+        // Listed by prefecture, not by institution type too: the types of
+        // one category share a code series, and the facility may still be
+        // stored under the type it had before.
+        /** @var array<string, list<string>> $skippedFacilityCodes */
+        $skippedFacilityCodes = [];
+
+        // Prefectures with a skipped row that does not say which facility
+        // it is: any facility missing there may be that one.
+        /** @var array<string, true> $unidentifiedPrefectureCodes */
+        $unidentifiedPrefectureCodes = [];
+
+        $unreadableCount = 0;
 
         foreach ($downloads as $download) {
             foreach ($expander->expand($download) as $unit) {
@@ -130,6 +146,35 @@ class ImportRhbFacilityListJob implements ShouldQueue
                 $origin = $this->eventOriginFor($download, in_array($unit->prefectureCode, $trackedPrefectureCodes, true));
 
                 foreach ($rowSource->rows($unit->xlsxPath, $unit->category, $unit->bureau, $unit->prefectureCode, $unit->sheetName) as $mapped) {
+                    if ($mapped instanceof UnreadableRecord) {
+                        $counts['skipped']++;
+                        $unreadableCount++;
+
+                        if ($mapped->facilityCode === null) {
+                            $unidentifiedPrefectureCodes[$unit->prefectureCode] = true;
+                        } else {
+                            $skippedFacilityCodes[$unit->prefectureCode][] = $mapped->facilityCode;
+                        }
+
+                        Log::error('rhb:import: unreadable facility row', [
+                            'bureau' => $this->bureau->name,
+                            'category' => $this->category->name,
+                            'prefecture_code' => $unit->prefectureCode,
+                            'serial' => $mapped->serial,
+                            'facility_code' => $mapped->facilityCode,
+                            'reason' => $mapped->reason,
+                            'rhb_dataset_download_id' => $download->id,
+                        ]);
+
+                        if ($unreadableCount > config()->integer('rhb.max_unreadable_rows')) {
+                            $this->stopForUnreadableRows($unreadableCount);
+
+                            return;
+                        }
+
+                        continue;
+                    }
+
                     $key = "{$mapped['institution_type']->value}:{$unit->prefectureCode}";
 
                     try {
@@ -144,7 +189,7 @@ class ImportRhbFacilityListJob implements ShouldQueue
                         ];
                     } catch (Throwable $e) {
                         $counts['skipped']++;
-                        $failedFacilityCodes[$key][] = $mapped['facility_code'];
+                        $skippedFacilityCodes[$unit->prefectureCode][] = $mapped['facility_code'];
 
                         Log::error('rhb:import: failed to upsert facility row', [
                             'bureau' => $this->bureau->name,
@@ -159,13 +204,27 @@ class ImportRhbFacilityListJob implements ShouldQueue
 
         $withheldClosures = 0;
 
-        foreach ($reconcileTargets as $key => $target) {
+        foreach ($reconcileTargets as $target) {
+            if (isset($unidentifiedPrefectureCodes[$target['prefectureCode']])) {
+                $withheldClosures++;
+
+                Log::error('rhb:import: a row without a readable facility code, none closed', [
+                    'bureau' => $this->bureau->name,
+                    'category' => $this->category->name,
+                    'institution_type' => $target['institutionType']->name,
+                    'prefecture_code' => $target['prefectureCode'],
+                    'rhb_dataset_download_id' => $target['download']->id,
+                ]);
+
+                continue;
+            }
+
             try {
                 $reconciler->reconcile(
                     $target['institutionType'],
                     $target['prefectureCode'],
                     $target['download'],
-                    excludedFacilityCodes: $failedFacilityCodes[$key] ?? [],
+                    excludedFacilityCodes: $skippedFacilityCodes[$target['prefectureCode']] ?? [],
                     origin: $target['origin'],
                     allowMassClosure: $this->allowMassClosure,
                 );
@@ -206,9 +265,26 @@ class ImportRhbFacilityListJob implements ShouldQueue
         // re-run the whole dataset and hit the same deterministic failures.
         if ($counts['skipped'] > 0 || $withheldClosures > 0) {
             $this->fail(new RuntimeException(
-                "rhb:import: {$counts['skipped']} row(s) failed to upsert and closures were withheld for {$withheldClosures} prefecture list(s) for {$this->bureau->name}/{$this->category->name}; see the error log for details.",
+                "rhb:import: {$counts['skipped']} row(s) were skipped and closures were withheld for {$withheldClosures} prefecture list(s) for {$this->bureau->name}/{$this->category->name}; see the error log for details.",
             ));
         }
+    }
+
+    /**
+     * fail() for the same reason as at the end of handle(). Rows saved so
+     * far stay, and nothing has been closed yet.
+     */
+    private function stopForUnreadableRows(int $count): void
+    {
+        Log::error('rhb:import: too many unreadable rows, import stopped', [
+            'bureau' => $this->bureau->name,
+            'category' => $this->category->name,
+            'unreadable' => $count,
+        ]);
+
+        $this->fail(new RuntimeException(
+            "rhb:import: stopped after {$count} unreadable rows for {$this->bureau->name}/{$this->category->name}; see the error log for details.",
+        ));
     }
 
     /**

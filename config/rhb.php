@@ -148,6 +148,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Unreadable rows
+    |--------------------------------------------------------------------------
+    |
+    | A row that cannot be parsed is skipped and reported. More than this many
+    | in one import job (a bureau and category) mean that the file's format
+    | changed, and stop the job before any facility is closed.
+    |
+    */
+
+    'max_unreadable_rows' => 10,
+
+    /*
+    |--------------------------------------------------------------------------
     | Monitoring
     |--------------------------------------------------------------------------
     |
