@@ -3,6 +3,7 @@
 namespace Tests\Feature\Http\Middleware;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 class BlockScannersTest extends TestCase
@@ -58,6 +59,31 @@ class BlockScannersTest extends TestCase
         $this->getJson('/api/v1/medical-facilities/999999')->assertNotFound();
 
         $this->getJson('/api/v1/options')->assertOk();
+    }
+
+    #[TestWith(['cross-site'])]
+    #[TestWith(['same-site'])]
+    public function test_a_probe_sent_by_another_site_does_not_block_its_reader(string $fetchSite): void
+    {
+        $this->get('/.env', ['Sec-Fetch-Site' => $fetchSite, 'Sec-Fetch-Dest' => 'image'])->assertNotFound();
+
+        $this->getJson('/api/v1/options')->assertOk();
+    }
+
+    #[TestWith(['none'])]
+    #[TestWith(['same-origin'])]
+    public function test_a_scanner_driving_a_browser_is_blocked(string $fetchSite): void
+    {
+        $this->get('/.env', ['Sec-Fetch-Site' => $fetchSite, 'Sec-Fetch-Dest' => 'document'])->assertNotFound();
+
+        $this->getJson('/api/v1/options')->assertForbidden();
+    }
+
+    public function test_a_blocked_client_stays_blocked_when_it_claims_to_come_from_another_site(): void
+    {
+        $this->get('/.env')->assertNotFound();
+
+        $this->getJson('/api/v1/options', ['Sec-Fetch-Site' => 'cross-site'])->assertForbidden();
     }
 
     public function test_blocking_can_be_turned_off(): void
