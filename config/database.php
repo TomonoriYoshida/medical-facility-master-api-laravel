@@ -61,6 +61,10 @@ return [
             'prefix_indexes' => true,
             'strict' => true,
             'engine' => null,
+            // A failed query's message reaches the log and the alert webhook;
+            // with its values, a nearby search's would tell where the visitor
+            // was. Set to false only while investigating a failure.
+            'mask_bindings_in_exception_messages' => env('DB_MASK_BINDINGS', true),
             'options' => extension_loaded('pdo_mysql') ? array_filter([
                 Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
                 // Caps each SELECT at this many milliseconds, so slow queries

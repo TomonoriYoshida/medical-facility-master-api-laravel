@@ -14,8 +14,8 @@ use Throwable;
  * which for queue:work is only when the worker exits (up to an hour later).
  * The key is the exception's class and where in the project it came from
  * rather than the message, because messages such as a QueryException's embed
- * each request's bindings and would never repeat verbatim while the database
- * is down.
+ * each request's SQL and would rarely repeat verbatim while the database is
+ * down.
  */
 class ImmediateDeduplicationHandler extends DeduplicationHandler
 {
