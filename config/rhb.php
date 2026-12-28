@@ -129,6 +129,25 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Mass closure check
+    |--------------------------------------------------------------------------
+    |
+    | Facilities missing from a new list are closed, so a truncated file would
+    | close everything it lost. When more than `count` facilities AND more
+    | than `ratio` of the open ones are missing for an institution type in a
+    | prefecture, none is closed and the import job fails instead (see
+    | DEPLOY.md). From October to December 2026, the most in a month was 1.7%
+    | (2 hospitals), and 1.1% where 10 or more facilities closed.
+    |
+    */
+
+    'mass_closure' => [
+        'count' => 10,
+        'ratio' => 0.05,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Monitoring
     |--------------------------------------------------------------------------
     |

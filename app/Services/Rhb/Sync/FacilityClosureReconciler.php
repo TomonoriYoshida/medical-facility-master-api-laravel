@@ -25,6 +25,11 @@ use Illuminate\Support\Facades\DB;
  * this run's own prefectures but could not, by itself, prove a given
  * prefecture was actually supposed to appear in this specific run.
  *
+ * Closes nothing and throws when an implausible share would be closed
+ * (rhb.mass_closure): a truncated or malformed file looks exactly like
+ * every facility missing from it having closed, and the Removed events
+ * would stay in the public history.
+ *
  * Uses chunkById() (not cursor()) deliberately: this reconciler writes to
  * the same table it's reading from mid-iteration, which is unsafe with an
  * unbuffered cursor() query on the same connection (MySQL "commands out
@@ -39,8 +44,13 @@ final class FacilityClosureReconciler
      * download but whose upsert failed: they were seen, so must not be
      * closed even though their watermark is stale.
      *
+     * $allowMassClosure skips the check, once the source data has been
+     * confirmed to be right.
+     *
      * @param  list<string>  $excludedFacilityCodes
      * @return Collection<int, MedicalFacility>
+     *
+     * @throws MassClosureException
      */
     public function reconcile(
         InstitutionType $institutionType,
@@ -48,38 +58,61 @@ final class FacilityClosureReconciler
         RhbDatasetDownload $download,
         array $excludedFacilityCodes = [],
         MedicalFacilityEventOrigin $origin = MedicalFacilityEventOrigin::Detected,
+        bool $allowMassClosure = false,
     ): Collection {
         $closed = collect();
 
-        MedicalFacility::query()
+        $open = MedicalFacility::query()
             ->where('institution_type', $institutionType)
             ->where('prefecture_code', $prefectureCode)
+            ->whereIn('status', [MedicalFacilityStatus::Active, MedicalFacilityStatus::Suspended]);
+
+        $missing = $open->clone()
             ->whereNotIn('facility_code', $excludedFacilityCodes)
-            ->whereIn('status', [MedicalFacilityStatus::Active, MedicalFacilityStatus::Suspended])
             ->where(function ($query) use ($download) {
                 $query->whereNull('last_seen_rhb_dataset_download_id')
                     ->orWhere('last_seen_rhb_dataset_download_id', '!=', $download->id);
-            })
-            ->chunkById(self::CHUNK_SIZE, function (Collection $facilities) use ($download, $closed, $origin) {
-                foreach ($facilities as $facility) {
-                    DB::transaction(function () use ($facility, $download, $origin) {
-                        $facility->status = MedicalFacilityStatus::Closed;
-                        $facility->save();
-
-                        MedicalFacilityEvent::create([
-                            'medical_facility_id' => $facility->id,
-                            'event_type' => MedicalFacilityEventType::Removed,
-                            'origin' => $origin,
-                            'occurred_on' => $download->published_on,
-                            'payload' => ['name' => $facility->name, 'address' => $facility->address],
-                            'rhb_dataset_download_id' => $download->id,
-                        ]);
-                    });
-
-                    $closed->push($facility);
-                }
             });
 
+        if (! $allowMassClosure) {
+            $missingCount = $missing->count();
+            $openCount = $open->count();
+
+            if ($this->isMassClosure($missingCount, $openCount)) {
+                throw new MassClosureException($institutionType, $prefectureCode, $missingCount, $openCount);
+            }
+        }
+
+        $missing->chunkById(self::CHUNK_SIZE, function (Collection $facilities) use ($download, $closed, $origin) {
+            foreach ($facilities as $facility) {
+                DB::transaction(function () use ($facility, $download, $origin) {
+                    $facility->status = MedicalFacilityStatus::Closed;
+                    $facility->save();
+
+                    MedicalFacilityEvent::create([
+                        'medical_facility_id' => $facility->id,
+                        'event_type' => MedicalFacilityEventType::Removed,
+                        'origin' => $origin,
+                        'occurred_on' => $download->published_on,
+                        'payload' => ['name' => $facility->name, 'address' => $facility->address],
+                        'rhb_dataset_download_id' => $download->id,
+                    ]);
+                });
+
+                $closed->push($facility);
+            }
+        });
+
         return $closed;
+    }
+
+    /**
+     * Both limits must be exceeded: a share alone would trip on a couple of
+     * closures in a small prefecture.
+     */
+    private function isMassClosure(int $missingCount, int $openCount): bool
+    {
+        return $missingCount > config()->integer('rhb.mass_closure.count')
+            && $missingCount > $openCount * config()->float('rhb.mass_closure.ratio');
     }
 }

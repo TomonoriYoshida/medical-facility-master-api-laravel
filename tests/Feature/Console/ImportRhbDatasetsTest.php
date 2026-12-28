@@ -112,6 +112,26 @@ class ImportRhbDatasetsTest extends TestCase
         Bus::assertBatched(fn (PendingBatch $batch): bool => $batch->jobs->every(fn (ImportRhbFacilityListJob $job): bool => ! $job->force));
     }
 
+    public function test_mass_closures_are_allowed_only_when_asked_for(): void
+    {
+        Bus::fake();
+
+        $this->artisan('rhb:import', ['--bureau' => ['hokkaido']])->assertExitCode(0);
+        $this->artisan('rhb:import', ['--bureau' => ['hokkaido'], '--allow-mass-closure' => true])->assertExitCode(0);
+
+        Bus::assertBatched(fn (PendingBatch $batch): bool => $batch->jobs->every(fn (ImportRhbFacilityListJob $job): bool => ! $job->allowMassClosure));
+        Bus::assertBatched(fn (PendingBatch $batch): bool => $batch->jobs->every(fn (ImportRhbFacilityListJob $job): bool => $job->allowMassClosure));
+    }
+
+    public function test_allowing_mass_closures_requires_a_bureau(): void
+    {
+        Bus::fake();
+
+        $this->artisan('rhb:import', ['--allow-mass-closure' => true])->assertExitCode(1);
+
+        Bus::assertNothingBatched();
+    }
+
     public function test_an_unknown_bureau_key_is_rejected(): void
     {
         $this->artisan('rhb:import', ['--bureau' => ['unknown']])->assertExitCode(1);

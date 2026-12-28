@@ -465,7 +465,7 @@ docker compose exec scheduler php artisan rhb:prune                   # 確認�
 | チェック | 送信元 | 失敗として通知される例 |
 |---|---|---|
 | download | `rhb:download`（05:00） | 局のサイトにつながらない、一覧ページの構造が変わりリンクを読み取れない、カテゴリのリンクが見つからない |
-| status | `rhb:status`（07:00） | 取込ジョブの失敗（未取込）、局のデータが一度も取得できていない（未取得）、最新の公開日が45日より古い（`RHB_STALE_AFTER_DAYS` で変更可） |
+| status | `rhb:status`（07:00） | 取込ジョブの失敗や大量の廃止の保留（未取込）、局のデータが一度も取得できていない（未取得）、最新の公開日が45日より古い（`RHB_STALE_AFTER_DAYS` で変更可） |
 
 設定手順:
 
@@ -485,6 +485,19 @@ docker compose exec scheduler php artisan rhb:prune                   # 確認�
    ```
 
 通知が来たら、`rhb:status` と、アプリのログ（「7. ログ」）で原因を確認します。取得の失敗はどの局で何が起きたか、`rhb:status` の失敗はどの局・カテゴリに問題があるかがログに残ります（scheduler から実行したコマンドの画面出力は残らないため）。取込ジョブの失敗は翌日の `rhb:import` で自動的に再試行されますが、一覧ページの構造の変更はリゾルバ（`app/Services/Rhb/Download/`）の修正が必要です。
+
+### 大量の廃止が保留されたとき
+
+ログに `rhb:import: too many facilities missing, none closed` が出たときは、ある都道府県の同じ種別で、10件を超え、かつ5%を超える施設が公開データから消えています（しきい値は `config/rhb.php` の `mass_closure`）。その分の廃止は記録せず、載っている施設の取込だけを済ませています。`rhb:status` は、解消するまで「未取込」と報告します。
+
+1. ログの `bureau`・`prefecture_code`・`missing`（消えた件数）・`open`（指定中・休止の件数）を見て、局のサイトのファイルと件数を比べます。
+2. ファイルが欠けているなら、待ちます。局が差し替えれば、翌日以降の取込で自動的に解消します。
+3. ファイルは正しく、読み取りに問題があるなら、パーサーを修正してデプロイします。翌日の取込で解消します。
+4. 本当に廃止されたと確かめたときだけ、その局を指定して反映します。その局の全カテゴリで確認を省くため、ほかに保留がないかもログで確かめてください。
+
+   ```bash
+   docker compose exec scheduler php artisan rhb:import --bureau=hokkaido --allow-mass-closure --wait
+   ```
 
 ### CPU と送信量
 
