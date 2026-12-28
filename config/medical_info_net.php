@@ -38,6 +38,18 @@ return [
         '03-2_dental_speciality_hours' => InstitutionType::DentalClinic,
     ],
 
+    // Each publication replaces the previous one, so a truncated file or a
+    // renamed column would erase what it no longer yields. When more than
+    // `count` facilities AND more than `ratio` of an institution type in a
+    // prefecture are gone, or have lost their hours, position, days off,
+    // name reading or website, the publication is not imported (see
+    // DEPLOY.md). From December 2025 to December 2026, the most where over
+    // 20 were gone was 6.2% (free-text days off), 2.6% for the facilities.
+    'mass_loss' => [
+        'count' => 20,
+        'ratio' => 0.1,
+    ],
+
     // 医療情報ネット IDs of facilities that see no outpatients, though
     // their published hours say otherwise (the source has no field for it):
     // they get no opening periods, so open_at never finds them. Found by

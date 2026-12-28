@@ -513,6 +513,19 @@ docker compose exec scheduler php artisan rhb:prune                   # 確認�
    docker compose exec scheduler php artisan rhb:import --bureau=hokkaido --allow-mass-closure --wait
    ```
 
+### 医療情報ネットの版が取り込まれなかったとき
+
+ログに `The 医療情報ネット publication of … was not imported` が出たときは、新しい版で、ある都道府県の同じ種別の施設、またはその診療時間・座標・休診日・フリガナ・ホームページが、20件を超え、かつ10%を超えて減っています（しきい値は `config/medical_info_net.php` の `mass_loss`）。新しい版は取り込まず、前の版のデータを使い続けています。メッセージに、減った項目と前後の件数が出ます。
+
+1. [公開ページ](https://www.mhlw.go.jp/stf/seisakunitsuite/bunya/kenkou_iryou/iryou/newpage_43373.html)のファイルと件数を比べます。施設の件数が減っていればファイルの欠け、診療時間などの項目だけが減っていれば列名の変更が疑われます。
+2. ファイルが欠けているなら、差し替えを待ちます。毎月2日の取込で、自動的にもう一度試します。
+3. 列名などが変わったなら、読み取り（`app/Services/MedicalInfoNet/`）を修正してデプロイし、`medical-info-net:import` を実行します。
+4. 本当に減ったと確かめたときだけ、確認を省いて取り込みます。
+
+   ```bash
+   docker compose exec scheduler php artisan medical-info-net:import --allow-mass-loss
+   ```
+
 ### CPU と送信量
 
 日次処理の見張り（上記）とは別に、CPU の張り付きと、インターネットへの送信量を見張ります。どちらも、クローラーや攻撃に当日中に気づくためのものです。Oracle Cloud は送信量が月10TB を超えると、従量課金（Pay As You Go）では超過分を請求し、上限で止める仕組みはありません。

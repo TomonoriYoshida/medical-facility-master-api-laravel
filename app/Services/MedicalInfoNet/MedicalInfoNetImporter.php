@@ -19,11 +19,15 @@ use RuntimeException;
  * prefecture, its matching keys, its position, its days off and its opening
  * hours. Facilities listed with "0.0" (about 8% of the source) are kept with
  * no position, so that MedicalInfoNetLocator does not mistake a namesake for
- * them.
+ * them. A publication lacking much of what the current one holds is not
+ * imported (PublicationCoverage): the current one stays.
  */
 final class MedicalInfoNetImporter
 {
     private const int INSERT_CHUNK_SIZE = 1000;
+
+    /** Losses listed in the error; a truncated file has them in many prefectures. */
+    private const int REPORTED_LOSSES = 5;
 
     /**
      * Rows waiting to be inserted, and how many have been, per model.
@@ -38,12 +42,13 @@ final class MedicalInfoNetImporter
         private readonly FacilityMatchingKeys $keys,
         private readonly RhbScope $scope,
         private readonly WebsiteUrl $websiteUrl,
+        private readonly PublicationCoverage $coverage,
     ) {}
 
     /**
      * @return array{published_on: Carbon, imported: int, located: int, scheduled: int}|null null when that publication is already imported (unless $force)
      */
-    public function import(bool $force = false): ?array
+    public function import(bool $force = false, bool $allowMassLoss = false): ?array
     {
         $latest = $this->client->latest();
         $current = MedicalInfoNetLocation::query()->max('published_on');
@@ -56,7 +61,8 @@ final class MedicalInfoNetImporter
         // facilities and ~1.3 million rows of hours, too many to hold within
         // PHP's default 128MB), inside one transaction so the API never sees
         // half-replaced tables.
-        return DB::transaction(function () use ($latest): array {
+        return DB::transaction(function () use ($latest, $allowMassLoss): array {
+            $before = $allowMassLoss ? [] : $this->coverage->counts();
             MedicalInfoNetLocation::query()->delete();
             MedicalInfoNetSchedule::query()->delete();
             $this->inserts = [];
@@ -99,13 +105,40 @@ final class MedicalInfoNetImporter
                 }
             }
 
+            $imported = $this->flush(MedicalInfoNetLocation::class);
+            $scheduled = $this->flush(MedicalInfoNetSchedule::class);
+
+            if (! $allowMassLoss) {
+                $this->assertNoMassLoss($before, $latest['published_on']);
+            }
+
             return [
                 'published_on' => $latest['published_on'],
-                'imported' => $this->flush(MedicalInfoNetLocation::class),
+                'imported' => $imported,
                 'located' => $located,
-                'scheduled' => $this->flush(MedicalInfoNetSchedule::class),
+                'scheduled' => $scheduled,
             ];
         });
+    }
+
+    /**
+     * Fails the import, and so rolls it back, when the new publication lacks
+     * much of what the previous one held.
+     *
+     * @param  array<string, array<string, int>>  $before
+     */
+    private function assertNoMassLoss(array $before, Carbon $publishedOn): void
+    {
+        $losses = $this->coverage->massLosses($before, $this->coverage->counts());
+
+        if ($losses !== []) {
+            throw new RuntimeException(sprintf(
+                'The 医療情報ネット publication of %s was not imported: it lacks much of what the current one holds (%s%s). See DEPLOY.md.',
+                $publishedOn->toDateString(),
+                implode('; ', array_slice($losses, 0, self::REPORTED_LOSSES)),
+                count($losses) > self::REPORTED_LOSSES ? '; and '.(count($losses) - self::REPORTED_LOSSES).' more' : '',
+            ));
+        }
     }
 
     /**

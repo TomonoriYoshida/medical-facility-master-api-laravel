@@ -18,13 +18,17 @@ use Illuminate\Console\Command;
  * moves only for those whose location actually changes.
  */
 #[Signature('medical-info-net:import
-    {--force : 取り込み済みの版でも取り込み直す}')]
+    {--force : 取り込み済みの版でも取り込み直す}
+    {--allow-mass-loss : 件数が大きく減った版でも取り込む（元のファイルが正しいと確かめた後だけ）}')]
 #[Description('Import facility coordinates and opening hours from the MHLW 医療情報ネット open data')]
 class ImportMedicalInfoNetLocations extends Command
 {
     public function handle(MedicalInfoNetImporter $importer): int
     {
-        $result = $importer->import(force: (bool) $this->option('force'));
+        $result = $importer->import(
+            force: (bool) $this->option('force'),
+            allowMassLoss: (bool) $this->option('allow-mass-loss'),
+        );
 
         if ($result === null) {
             $this->components->info('最新の版は取り込み済みです（--force で取り込み直せます）。');
