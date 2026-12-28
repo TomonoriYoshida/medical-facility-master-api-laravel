@@ -2,6 +2,7 @@
 
 namespace App\Services\Rhb\Sync;
 
+use App\Enums\InstitutionType;
 use App\Enums\MedicalFacilityEventOrigin;
 use App\Enums\MedicalFacilityEventType;
 use App\Enums\MedicalFacilityStatus;
@@ -24,7 +25,9 @@ use Illuminate\Support\Facades\DB;
  * prefectures and, within one prefecture, across institution types (e.g. a
  * medical clinic and an unrelated dental clinic sharing a code), so both
  * must be part of the lookup or distinct facilities silently collapse into
- * one row.
+ * one row. The exception is a hospital and a clinic, which share one code
+ * series: the same code under the other of the two is the same facility
+ * after a change of type (see findBeforeTypeChange()).
  */
 final class FacilityUpserter
 {
@@ -41,7 +44,8 @@ final class FacilityUpserter
             ->where('prefecture_code', $mappedAttributes['prefecture_code'])
             ->where('institution_type', $mappedAttributes['institution_type'])
             ->where('facility_code', $mappedAttributes['facility_code'])
-            ->first();
+            ->first()
+            ?? $this->findBeforeTypeChange($mappedAttributes, $download);
 
         if ($facility === null) {
             return $this->create($mappedAttributes, $download, $origin);
@@ -52,6 +56,52 @@ final class FacilityUpserter
         }
 
         return $this->updateIfChanged($facility, $mappedAttributes, $download, $origin);
+    }
+
+    /**
+     * Finds the facility this row described while it was still listed as a
+     * clinic instead of a hospital, or the reverse. Both use the medical
+     * score table's codes, so their medical_institution_code is the same and
+     * a second row could not be stored anyway.
+     *
+     * Only a facility last seen in an earlier publication (or in a file the
+     * bureau has replaced) qualifies: one code listed under both types at
+     * once is a contradiction in the source, and must keep failing rather
+     * than flip the facility back and forth on every import.
+     *
+     * @param  array<string, mixed>  $mappedAttributes
+     */
+    private function findBeforeTypeChange(array $mappedAttributes, RhbDatasetDownload $download): ?MedicalFacility
+    {
+        $previousType = match ($mappedAttributes['institution_type']) {
+            InstitutionType::Hospital => InstitutionType::Clinic,
+            InstitutionType::Clinic => InstitutionType::Hospital,
+            default => null,
+        };
+
+        if ($previousType === null) {
+            return null;
+        }
+
+        $facility = MedicalFacility::where('bureau_code', $mappedAttributes['bureau_code'])
+            ->where('prefecture_code', $mappedAttributes['prefecture_code'])
+            ->where('institution_type', $previousType)
+            ->where('facility_code', $mappedAttributes['facility_code'])
+            ->first();
+
+        if ($facility?->last_seen_rhb_dataset_download_id === null) {
+            return $facility;
+        }
+
+        $lastSeen = RhbDatasetDownload::query()
+            ->whereKey($facility->last_seen_rhb_dataset_download_id)
+            ->first();
+
+        return $lastSeen === null
+            || $lastSeen->superseded_at !== null
+            || $lastSeen->published_on->toDateString() < $download->published_on->toDateString()
+            ? $facility
+            : null;
     }
 
     /**

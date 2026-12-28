@@ -368,6 +368,20 @@ class ImportRhbFacilityListJobTest extends TestCase
         $job->assertNotFailed();
     }
 
+    public function test_a_facility_whose_type_changed_is_neither_closed_nor_skipped(): void
+    {
+        $this->seedDownload(RhbCategory::Medical, [$this->hospitalRow('1', '0111000', '医院A')], publishedOn: '2026-05-01');
+        ImportRhbFacilityListJob::dispatch(RhbBureau::Hokkaido, RhbCategory::Medical);
+
+        $download = $this->seedDownload(RhbCategory::Medical, [$this->clinicRow('1', '0111000', '医院A')]);
+        ImportRhbFacilityListJob::dispatch(RhbBureau::Hokkaido, RhbCategory::Medical);
+
+        $facility = MedicalFacility::sole();
+        $this->assertSame(InstitutionType::Clinic, $facility->institution_type);
+        $this->assertSame(MedicalFacilityStatus::Active, $facility->status);
+        $this->assertNotNull($download->fresh()->imported_at);
+    }
+
     public function test_a_truncated_file_closes_nothing_and_leaves_the_dataset_unimported(): void
     {
         $rows = array_map(
