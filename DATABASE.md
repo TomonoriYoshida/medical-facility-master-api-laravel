@@ -31,7 +31,7 @@ national_land_medical_locations                                       ※ 施設
 | `id` | bigint (PK) | - | 内部主キー |
 | `facility_code` | string(7) | - | 地方厚生局発行の医療機関コード。区切り文字（カンマ/ハイフン等、局によって表記が異なる）を除去した数字7桁に正規化して保持。再インポート時のupsertキーの一部 |
 | `medical_institution_code` | char(10)（STORED 生成列） | - | 全国で一意な10桁の医療機関コード。`prefecture_code`（2桁）＋点数表番号（1桁。病院・診療所は医科の1、歯科診療所は3、薬局は4）＋`facility_code`（7桁）を MySQL が計算して保存する。レセプトなどで使われる番号で、組み込む側のシステムとの照合に使う。unique |
-| `bureau_code` | unsignedTinyInteger | - | `App\Enums\RhbBureau` をcast。どの地方厚生局が発行したコードかを表す。`facility_code`は`(都道府県, institution_type)`の組ごとにしか一意性が保証されない（実データ検証済み：関東信越厚生局の実データで、無関係な施設が異なる県で同一の7桁コードを持つ実例、および同一県内でも医科施設と歯科施設が同一コードを持つ実例の両方を確認）ため、`(bureau_code, prefecture_code, institution_type, facility_code)`の複合キーで一意性を担保している |
+| `bureau_code` | unsignedTinyInteger | - | `App\Enums\RhbBureau` をcast。どの地方厚生局が発行したコードかを表す。`facility_code`は`(都道府県, institution_type)`の組ごとにしか一意性が保証されない（実データ検証済み：関東信越厚生局の実データで、無関係な施設が異なる県で同一の7桁コードを持つ実例、および同一県内でも医科施設と歯科施設が同一コードを持つ実例の両方を確認）ため、`(bureau_code, prefecture_code, institution_type, facility_code)`の複合キーで一意性を担保している。ただし病院と診療所は同じ番号体系（点数表番号1）なので、種別が病院⇔診療所で変わった施設は別の施設にせず、同じ行の`institution_type`を更新する |
 | `institution_type` | unsignedTinyInteger | - | `App\Enums\InstitutionType` をcast。1:病院 2:診療所 3:歯科診療所 4:薬局 |
 | `status` | unsignedTinyInteger | - | `App\Enums\MedicalFacilityStatus` をcast。1:Active 2:Closed 3:Suspended（休止）。デフォルト1。実データで休止は0.72%出現する実在のステータスで、廃業（Closed）とは意味が異なる（施設情報・診療科目は保持されたまま指定効力のみ停止している状態） |
 | `last_seen_rhb_dataset_download_id` | FK → `rhb_dataset_downloads`, nullable | ✓ | `nullOnDelete()`。廃業検知用の監視カラム。インポート処理が施設を作成・更新・再活性化するたびに、その回の`rhb_dataset_downloads.id`を記録する |

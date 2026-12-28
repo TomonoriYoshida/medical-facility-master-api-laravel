@@ -13,8 +13,10 @@ use App\Models\MedicalFacilityEvent;
 use App\Models\RhbDatasetDownload;
 use App\Services\Rhb\Sync\FacilityUpserter;
 use App\Services\Rhb\Sync\FacilityUpsertOutcome;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 class FacilityUpserterTest extends TestCase
@@ -252,6 +254,62 @@ class FacilityUpserterTest extends TestCase
         $this->assertSame('岡野歯科医院', $second['facility']->fresh()->name);
     }
 
+    #[TestWith([InstitutionType::Hospital, InstitutionType::Clinic])]
+    #[TestWith([InstitutionType::Clinic, InstitutionType::Hospital])]
+    public function test_a_change_between_hospital_and_clinic_updates_the_same_facility(InstitutionType $from, InstitutionType $to): void
+    {
+        $facility = $this->upsertPublishedOn('2026-10-01', $from)['facility'];
+
+        $result = $this->upsertPublishedOn('2026-11-01', $to);
+
+        $this->assertSame(FacilityUpsertOutcome::Updated, $result['outcome']);
+        $this->assertSame($facility->id, $result['facility']->id);
+        $this->assertSame($to, $facility->fresh()->institution_type);
+        $this->assertDatabaseCount('medical_facilities', 1);
+
+        $event = $facility->events()->where('event_type', MedicalFacilityEventType::Updated)->sole();
+        $this->assertSame(MedicalFacilityEventOrigin::Detected, $event->origin);
+        $this->assertEquals(['institution_type' => ['old' => $from->value, 'new' => $to->value]], $event->payload);
+    }
+
+    public function test_a_facility_closed_under_its_previous_type_is_reopened_under_the_new_one(): void
+    {
+        // Regression test: a real Sendai clinic was listed as a hospital in
+        // its first month, closed the month after, and could never be
+        // stored again (duplicate medical_institution_code).
+        $facility = $this->upsertPublishedOn('2026-10-01', InstitutionType::Hospital)['facility'];
+        $facility->update(['status' => MedicalFacilityStatus::Closed]);
+
+        $result = $this->upsertPublishedOn('2026-12-01', InstitutionType::Clinic);
+
+        $this->assertSame(FacilityUpsertOutcome::Reopened, $result['outcome']);
+        $facility->refresh();
+        $this->assertSame(MedicalFacilityStatus::Active, $facility->status);
+        $this->assertSame(InstitutionType::Clinic, $facility->institution_type);
+    }
+
+    public function test_a_type_corrected_in_a_replaced_file_of_the_same_date_updates_the_facility(): void
+    {
+        $facility = $this->upsertPublishedOn('2026-10-01', InstitutionType::Hospital)['facility'];
+        RhbDatasetDownload::query()->update(['superseded_at' => now()]);
+
+        $this->upsertPublishedOn('2026-10-01', InstitutionType::Clinic);
+
+        $this->assertSame(InstitutionType::Clinic, $facility->fresh()->institution_type);
+    }
+
+    public function test_a_code_listed_as_both_hospital_and_clinic_in_one_publication_is_rejected(): void
+    {
+        $facility = $this->upsertPublishedOn('2026-10-01', InstitutionType::Hospital)['facility'];
+
+        try {
+            $this->upsertPublishedOn('2026-10-01', InstitutionType::Clinic);
+            $this->fail('Expected a UniqueConstraintViolationException.');
+        } catch (UniqueConstraintViolationException) {
+            $this->assertSame(InstitutionType::Hospital, $facility->fresh()->institution_type);
+        }
+    }
+
     public function test_designated_on_alone_does_not_trigger_a_false_updated_event(): void
     {
         // Regression test at the Feature level (real `date`-cast Carbon
@@ -264,6 +322,17 @@ class FacilityUpserterTest extends TestCase
         $result = (new FacilityUpserter)->upsert($mapped, $download2);
 
         $this->assertSame(FacilityUpsertOutcome::Unchanged, $result['outcome']);
+    }
+
+    /**
+     * @return array{facility: MedicalFacility, outcome: FacilityUpsertOutcome}
+     */
+    private function upsertPublishedOn(string $publishedOn, InstitutionType $institutionType): array
+    {
+        return (new FacilityUpserter)->upsert(
+            $this->mappedAttributes(['facility_code' => '0000012', 'institution_type' => $institutionType]),
+            RhbDatasetDownload::factory()->create(['published_on' => $publishedOn]),
+        );
     }
 
     /**
