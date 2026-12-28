@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * A day and time range a facility is open in (App\Services\MedicalInfoNet\OpeningPeriods).
  */
-#[Fillable(['medical_facility_id', 'day', 'opens', 'closes', 'weeks'])]
+#[Fillable(['medical_facility_id', 'day', 'opens', 'closes', 'weeks', 'year_end_days_off'])]
 class MedicalFacilityOpeningPeriod extends Model
 {
     /** @use HasFactory<MedicalFacilityOpeningPeriodFactory> */
@@ -32,6 +32,7 @@ class MedicalFacilityOpeningPeriod extends Model
         return [
             'day' => 'integer',
             'weeks' => 'integer',
+            'year_end_days_off' => 'integer',
         ];
     }
 

@@ -25,6 +25,7 @@ class MedicalFacilityOpeningPeriodFactory extends Factory
             'opens' => '09:00:00',
             'closes' => '12:00:00',
             'weeks' => OpeningPeriods::ALL_WEEKS,
+            'year_end_days_off' => 0,
         ];
     }
 }

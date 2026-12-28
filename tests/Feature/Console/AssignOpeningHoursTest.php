@@ -41,6 +41,18 @@ class AssignOpeningHoursTest extends TestCase
         );
     }
 
+    public function test_the_days_off_around_the_new_year_are_kept_with_every_period(): void
+    {
+        $this->facility();
+        $location = $this->location('丸の内クリニック', ['closures' => ['weekly' => [], 'monthly' => [], 'holidays' => null, 'other' => '年末年始（12/30～1/3）']]);
+        MedicalInfoNetSchedule::factory()->create(['source_id' => $location->source_id]);
+
+        $this->artisan('facilities:assign-opening-hours')->assertExitCode(0);
+
+        // 12/30 (bit 5) to 1/3 (bit 9).
+        $this->assertSame([0b1111100000], MedicalFacilityOpeningPeriod::query()->distinct()->pluck('year_end_days_off')->all());
+    }
+
     public function test_a_matched_facility_gets_its_name_reading_and_website_and_its_updated_at_moves(): void
     {
         $facility = $this->facility();
