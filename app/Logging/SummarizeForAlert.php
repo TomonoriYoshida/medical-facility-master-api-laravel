@@ -2,6 +2,8 @@
 
 namespace App\Logging;
 
+use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use Monolog\LogRecord;
 use Monolog\Processor\ProcessorInterface;
@@ -18,12 +20,15 @@ class SummarizeForAlert implements ProcessorInterface
 
     private const int FIELD_LIMIT = 500;
 
+    /** Where the visitor searched from: the parameters the access log leaves out too (compose.production.yaml). */
+    private const array LOCATION_PARAMETERS = ['lat', 'lng', 'place', 'latitude', 'longitude'];
+
     public function __invoke(LogRecord $record): LogRecord
     {
         $extra = $record->extra;
 
         if (! app()->runningInConsole()) {
-            $extra['request'] = request()->method().' '.Str::limit(request()->getRequestUri(), self::FIELD_LIMIT);
+            $extra['request'] = request()->method().' '.Str::limit($this->uriWithoutLocation(request()), self::FIELD_LIMIT);
         }
 
         return $record->with(
@@ -31,6 +36,13 @@ class SummarizeForAlert implements ProcessorInterface
             context: array_map($this->summarize(...), $record->context),
             extra: $extra,
         );
+    }
+
+    private function uriWithoutLocation(Request $request): string
+    {
+        $query = Arr::query(Arr::except($request->query->all(), self::LOCATION_PARAMETERS));
+
+        return $request->getBaseUrl().$request->getPathInfo().($query === '' ? '' : "?{$query}");
     }
 
     private function summarize(mixed $value): string|int|float|bool|null
