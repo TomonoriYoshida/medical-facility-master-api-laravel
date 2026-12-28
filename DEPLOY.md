@@ -465,7 +465,7 @@ docker compose exec scheduler php artisan rhb:prune                   # 確認�
 | チェック | 送信元 | 失敗として通知される例 |
 |---|---|---|
 | download | `rhb:download`（05:00） | 局のサイトにつながらない、一覧ページの構造が変わりリンクを読み取れない、カテゴリのリンクが見つからない |
-| status | `rhb:status`（07:00） | 取込ジョブの失敗や大量の廃止の保留（未取込）、局のデータが一度も取得できていない（未取得）、最新の公開日が45日より古い（`RHB_STALE_AFTER_DAYS` で変更可） |
+| status | `rhb:status`（07:00） | 取込ジョブの失敗、読み取れない行、大量の廃止の保留（未取込）、局のデータが一度も取得できていない（未取得）、最新の公開日が45日より古い（`RHB_STALE_AFTER_DAYS` で変更可） |
 
 設定手順:
 
@@ -485,6 +485,20 @@ docker compose exec scheduler php artisan rhb:prune                   # 確認�
    ```
 
 通知が来たら、`rhb:status` と、アプリのログ（「7. ログ」）で原因を確認します。取得の失敗はどの局で何が起きたか、`rhb:status` の失敗はどの局・カテゴリに問題があるかがログに残ります（scheduler から実行したコマンドの画面出力は残らないため）。取込ジョブの失敗は翌日の `rhb:import` で自動的に再試行されますが、一覧ページの構造の変更はリゾルバ（`app/Services/Rhb/Download/`）の修正が必要です。
+
+### 読み取れない行があるとき
+
+取込は、読み取れない行を飛ばし、残りの施設を取り込みます。`rhb:status` は、解消するまで「未取込」と報告し、毎日の取込でやり直します。
+
+| ログ | 意味 |
+|---|---|
+| `rhb:import: unreadable facility row` | 飛ばした行。`prefecture_code`・`serial`（ファイルの項番）・`facility_code`・`reason`（読めなかった値）で、ファイルの該当する行を探せます。その施設は前回の内容のまま残り、廃止にはなりません |
+| `rhb:import: a row without a readable facility code, none closed` | 施設コードも読めず、どの施設か分からない行があるため、その都道府県の廃止を保留しました |
+| `rhb:import: too many unreadable rows, import stopped` | 読み取れない行が10件（`config/rhb.php` の `max_unreadable_rows`）を超えたため、取込を途中で止めました。止めるまでに読んだ施設は保存済みで、廃止は記録していません |
+
+1. ログの値を、局のサイトのファイルと比べます。
+2. ファイルの誤記なら、待ちます。局が差し替えるか、翌月の版で直れば、自動的に解消します。
+3. 書き方や列が変わったのなら、パーサー（`app/Services/Rhb/Import/`）を修正してデプロイします。翌日の取込で解消します。
 
 ### 大量の廃止が保留されたとき
 
