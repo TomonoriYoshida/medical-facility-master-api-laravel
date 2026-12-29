@@ -37,11 +37,11 @@ git pull --ff-only
 **② イメージを作り直し、MySQL のイメージを取り直し、バックアップを取る**
 
 ```bash
-docker compose build --pull && docker compose pull mysql && ~/backup-db.sh
+docker compose build --pull && docker compose pull mysql && ~/backup-db.sh && ls -lh ~/backups
 ```
 
 - 数分かかります。しばらく何も表示されなくても、そのまま待ちます。
-- 最後に、バックアップのファイル（`mf-<日付>.sql.gz`、約75MB）が表示されれば成功です。
+- 最後に、いま取ったバックアップのファイル（`mf-<日付>-<時刻>.sql.gz`、時刻は UTC、約75MB）が表示されれば成功です。
 
 **③ コンテナを新しいイメージで作り直す**
 

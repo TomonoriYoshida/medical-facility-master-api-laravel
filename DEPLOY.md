@@ -405,18 +405,20 @@ docker compose run --rm scheduler php artisan stations:import
 
 ```bash
 #!/usr/bin/env bash
-# Daily dump of the production database, 14 days kept. The dump contains
-# personal names (founder/administrator), so ~/backups is readable by its
-# owner only. pipefail makes a failed mysqldump fail the script instead of
-# leaving an empty gzip behind; the .tmp rename keeps a failed run from
-# replacing a good file.
+# Dump of the production database, daily and before each deploy, 14 days
+# kept. The time in the name keeps a later dump of the same day from
+# replacing an earlier one (say, the one from before an import). The dump
+# contains personal names (founder/administrator), so ~/backups is readable
+# by its owner only. pipefail makes a failed mysqldump fail the script; only
+# a finished dump gets its final name, and a failed one is removed.
 set -euo pipefail
 
 cd ~/medical-facility-master-api-laravel
 mkdir -p ~/backups
 chmod 700 ~/backups
 
-out=~/backups/mf-$(date +%F).sql.gz
+out=~/backups/mf-$(date +%F-%H%M%S).sql.gz
+trap 'rm -f "$out.tmp"' EXIT
 
 docker compose exec -T mysql sh -c 'exec mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction --no-tablespaces "$MYSQL_DATABASE" 2>/dev/null' \
     | gzip > "$out.tmp"
@@ -427,7 +429,7 @@ find ~/backups -name 'mf-*.sql.gz' -mtime +14 -delete
 
 ```bash
 chmod 700 ~/backup-db.sh
-~/backup-db.sh && ls -l ~/backups   # 一度実行して確認（全国分で約9秒、gzip 後で約33MB）
+~/backup-db.sh && ls -l ~/backups   # 一度実行して確認（全国分で約9秒、gzip 後で約75MB）
 crontab -e
 ```
 
@@ -438,12 +440,14 @@ crontab -e
 0 19 * * * $HOME/backup-db.sh >> $HOME/backup-db.log 2>&1
 ```
 
+ファイル名の日時も UTC です（`mf-2026-10-01-190001.sql.gz` は日本時間 10月2日 04:00:01）。デプロイの前にも取るので、1日に複数できます。それぞれ14日後に消えます。
+
 サーバーごと失われる場合に備えて、ときどきバックアップを手元や Object Storage にコピーしておくと安全です。
 
-復元:
+復元（`ls -l ~/backups` で、戻したい時点より前のファイルを選びます）:
 
 ```bash
-gunzip -c ~/backups/mf-2026-10-01.sql.gz | docker compose exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'
+gunzip -c ~/backups/mf-2026-10-01-190001.sql.gz | docker compose exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'
 ```
 
 ## 5. 運用
