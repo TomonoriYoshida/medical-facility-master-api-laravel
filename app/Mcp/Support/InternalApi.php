@@ -16,8 +16,10 @@ use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
  * route's middleware is skipped: the MCP endpoint has its own rate limit,
  * and the API's would count every tool call against one shared address.
  * A validation error, a missing model or a failed query comes back as
- * the API would render it (422 with the messages, 404, or 503 for a
- * search stopped for taking too long), for the tool to report.
+ * the API would render it (422 with the messages, 404, or 500 with a
+ * message for a search stopped for taking too long), for the tool to tell
+ * the AI client. As it is caught here, it is also reported here: the
+ * handler leaves out the client's own mistakes, as it does for the API.
  */
 final class InternalApi
 {
@@ -44,6 +46,7 @@ final class InternalApi
             $this->router->substituteImplicitBindings($route);
             $response = $this->router->prepareResponse($request, $route->run());
         } catch (ValidationException|ModelNotFoundException|HttpExceptionInterface|QueryException $exception) {
+            $this->exceptions->report($exception);
             $response = $this->exceptions->render($request, $exception);
         } finally {
             app()->instance('request', $previous);
