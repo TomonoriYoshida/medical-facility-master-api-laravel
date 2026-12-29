@@ -65,7 +65,7 @@
 | `sort` | 並び順（`designated_on` / `-designated_on`: 指定年月日の古い順 / 新しい順、`updated_at` / `-updated_at`: 内容が変わった日時の古い順 / 新しい順。省略時は id 順） |
 | `per_page` | 1ページの件数（既定25、最大100） |
 | `page` | ページ番号。**最初の1万件まで**（上限は `meta.max_page`。`per_page=100` なら100ページ）。それより先は422 |
-| `pagination=cursor` | カーソル方式のページ送り（件数の上限なし）。次のページは `links.next` で取得する。id 順か `sort=updated_at` のときだけ使える |
+| `pagination=cursor` | カーソル方式のページ送り（件数の上限なし）。次のページは `links.next` で取得する。id 順か `sort=updated_at` のときだけ使える。壊れたカーソルや、別の並び順で取得したカーソルは 422 |
 
 種別・状態などの項目は `{"code": 値, "label": 日本語名}` の形で返します。`code` はそのまま対応する絞り込み条件に渡せます。絞り込み画面の選択肢は `/api/v1/options` でまとめて取得できます（1日キャッシュ可能、ETag 対応）。
 

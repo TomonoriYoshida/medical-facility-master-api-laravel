@@ -19,6 +19,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 class IndexMedicalFacilityControllerTest extends TestCase
@@ -846,6 +847,50 @@ class IndexMedicalFacilityControllerTest extends TestCase
 
         $response->assertUnprocessable();
         $response->assertJsonValidationErrors(['pagination']);
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function unusableCursorProvider(): array
+    {
+        $encode = fn (mixed $value): string => rtrim(strtr(base64_encode((string) json_encode($value)), '+/', '-_'), '=');
+
+        return [
+            'not a cursor' => ['id', 'abc'],
+            'cut off on the way' => ['id', substr($encode(['id' => 1, '_pointsToNextItems' => true]), 0, -8)],
+            'not an object' => ['id', $encode(5)],
+            'no direction' => ['id', $encode(['id' => 1])],
+            'a direction that is not a boolean' => ['id', $encode(['id' => 1, '_pointsToNextItems' => 'next'])],
+            'an id that is not a number' => ['id', $encode(['id' => [1], '_pointsToNextItems' => true])],
+            'of the id order, for the update time order' => ['updated_at', $encode(['id' => 1, '_pointsToNextItems' => true])],
+            'of the update time order, for the id order' => ['id', $encode(['updated_at' => '2026-10-01 05:30:00', 'id' => 1, '_pointsToNextItems' => true])],
+            'an update time that is not one' => ['updated_at', $encode(['updated_at' => 'x', 'id' => 1, '_pointsToNextItems' => true])],
+            'an update time that does not exist' => ['updated_at', $encode(['updated_at' => '2026-13-01 05:30:00', 'id' => 1, '_pointsToNextItems' => true])],
+        ];
+    }
+
+    #[DataProvider('unusableCursorProvider')]
+    public function test_cursor_pagination_rejects_a_cursor_it_cannot_resume_from(string $sort, string $cursor): void
+    {
+        MedicalFacility::factory()->create();
+
+        $this->getJson('/api/v1/medical-facilities?'.http_build_query(['pagination' => 'cursor', 'sort' => $sort, 'cursor' => $cursor]))
+            ->assertUnprocessable()
+            ->assertOnlyJsonValidationErrors(['cursor']);
+    }
+
+    #[TestWith(['id'])]
+    #[TestWith(['updated_at'])]
+    public function test_a_previous_page_cursor_leads_back(string $sort): void
+    {
+        $facilities = MedicalFacility::factory()->count(3)->create(['updated_at' => '2026-10-01 05:30:00']);
+
+        $second = $this->getJson($this->getJson("/api/v1/medical-facilities?pagination=cursor&sort={$sort}&per_page=2")->json('links.next'))->assertOk();
+        $first = $this->getJson($second->json('links.prev'))->assertOk();
+
+        $this->assertSame([$facilities[2]->id], $second->json('data.*.id'));
+        $this->assertSame([$facilities[0]->id, $facilities[1]->id], $first->json('data.*.id'));
     }
 
     public function test_open_at_returns_facilities_open_at_that_time_in_japan(): void

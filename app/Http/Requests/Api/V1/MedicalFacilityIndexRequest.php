@@ -13,6 +13,8 @@ use App\Http\Requests\Api\V1\Concerns\ReadsBooleanWords;
 use Closure;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Pagination\Cursor;
+use Illuminate\Support\Carbon;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
 
@@ -216,7 +218,10 @@ class MedicalFacilityIndexRequest extends FormRequest
      * Cursor pagination resumes after the last row's values of the ordering
      * columns, so they must be non-null and unique together: id, or
      * updated_at then id. designated_on can be null, and a nearby search's
-     * distance is computed rather than a column.
+     * distance is computed rather than a column. A cursor that does not hold
+     * those values is refused: the paginator would start over from the first
+     * page without a word when it cannot read one, and fail (a 500) when it
+     * lacks a column.
      *
      * @return array<int, Closure(Validator): void>
      */
@@ -245,9 +250,32 @@ class MedicalFacilityIndexRequest extends FormRequest
                         'pagination',
                         'カーソル方式（pagination=cursor）は、id 順か sort=updated_at のときだけ使えます（近隣検索の距離順、指定年月日順、新しい順は不可）。',
                     );
+                } elseif (is_string($this->input('cursor')) && ! $this->canResumeFrom($this->input('cursor'))) {
+                    $validator->errors()->add('cursor', 'cursor の値が正しくありません。同じ sort で取得したページの meta.next_cursor の値を、そのまま渡してください。');
                 }
             },
         ];
+    }
+
+    /**
+     * Whether a cursor holds what the requested order resumes after: the
+     * last row's id, or its updated_at and id.
+     */
+    private function canResumeFrom(string $encodedCursor): bool
+    {
+        $cursor = Cursor::fromEncoded($encodedCursor)?->toArray();
+
+        if ($cursor === null || ! is_bool($cursor['_pointsToNextItems']) || ! is_int($cursor['id'] ?? null)) {
+            return false;
+        }
+
+        if ($this->input('sort') !== 'updated_at') {
+            return count($cursor) === 2;
+        }
+
+        return count($cursor) === 3
+            && is_string($cursor['updated_at'] ?? null)
+            && Carbon::canBeCreatedFromFormat($cursor['updated_at'], 'Y-m-d H:i:s');
     }
 
     /**
